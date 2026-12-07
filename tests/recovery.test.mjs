@@ -1,0 +1,58 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import vm from "node:vm";
+
+const source = fs.readFileSync(new URL("../Skydimo_LED_Strip.js", import.meta.url), "utf8")
+    .replace('import serial from "@SignalRGB/serial";', "")
+    .replaceAll("export function ", "function ")
+    .concat("\n;globalThis.plugin = { Initialize, Render, Shutdown };\n");
+
+let now = 10_000;
+let connected = true;
+let writeResult = false;
+let writes = 0;
+let disconnects = 0;
+
+const context = {
+    Date: { now: () => now },
+    LightingMode: "Canvas",
+    forcedColor: "#000000",
+    shutdownColor: "#000000",
+    serial: {
+        isConnected: () => connected,
+        connect: () => { connected = true; return true; },
+        disconnect: () => { disconnects++; connected = false; },
+        write: () => { writes++; return writeResult; },
+        getPortName: () => "COM5",
+    },
+    device: {
+        setName() {}, setImageFromUrl() {}, setSize() {}, setFrameRateTarget() {},
+        SetLedLimit() {}, SetIsSubdeviceController() {}, createSubdevice() {},
+        setSubdeviceName() {}, setSubdeviceSize() {}, setSubdeviceLeds() {},
+        setSubdeviceImageUrl() {}, log() {},
+        subdeviceColor: () => [1, 2, 3],
+    },
+};
+
+vm.createContext(context);
+vm.runInContext(source, context);
+
+context.plugin.Initialize();
+writes = 0; // Ignore the model query written during initialization.
+
+context.plugin.Render();
+context.plugin.Render();
+context.plugin.Render();
+assert.equal(writes, 3, "three failed writes trigger the backoff");
+assert.equal(disconnects, 0, "render recovery must not close the native serial handle");
+
+context.plugin.Render();
+assert.equal(writes, 3, "writes remain paused during the backoff");
+
+now += 2_000;
+writeResult = true;
+context.plugin.Render();
+assert.equal(writes, 4, "output resumes after the backoff without a USB reconnect");
+assert.equal(disconnects, 0, "successful recovery still leaves the handle open");
+
+console.log("Recovery test passed.");

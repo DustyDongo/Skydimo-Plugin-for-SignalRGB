@@ -34,15 +34,17 @@ const DEVICE_IMAGE = "https://assets.signalrgb.com/devices/brands/skydimo/misc/s
 const MODEL_QUERY = [0x4D, 0x6F, 0x6E, 0x69, 0x2D, 0x41];
 const ZONE_LED_COUNTS = [17, 31, 17, 31];
 const LED_COUNT = 96;
-// A 294-byte 8-N-1 frame at 60 FPS needs 176400 baud. Keep enough headroom
-// for the controller's 115200-baud link so its transmit buffer cannot grow.
-const FRAME_RATE = 30;
+// A 294-byte 8-N-1 frame at 60 FPS needs 176400 baud. 20 FPS uses 58800
+// baud and leaves ample headroom for the CH340 and the controller firmware.
+const FRAME_RATE = 20;
 const RECONNECT_INTERVAL_MS = 2000;
+const WRITE_FAILURE_BACKOFF_MS = 2000;
 const MAX_CONSECUTIVE_WRITE_FAILURES = 3;
 
 let layoutCreated = false;
 let lastReconnectAttempt = 0;
 let consecutiveWriteFailures = 0;
+let writeBackoffUntil = 0;
 
 export function Initialize() {
     setupLayout();
@@ -50,14 +52,17 @@ export function Initialize() {
 }
 
 export function Render() {
+    const now = Date.now();
+
     if (!serial.isConnected()) {
-        const now = Date.now();
         if (now - lastReconnectAttempt >= RECONNECT_INTERVAL_MS) {
             lastReconnectAttempt = now;
             connect();
         }
         return;
     }
+
+    if (now < writeBackoffUntil) return;
 
     sendColors();
 }
@@ -104,7 +109,6 @@ function setupLayout() {
 function connect() {
     if (serial.isConnected()) return true;
 
-    serial.disconnect();
     const connected = serial.connect(SERIAL_OPTIONS);
 
     if (!connected || !serial.isConnected()) {
@@ -113,6 +117,7 @@ function connect() {
     }
 
     consecutiveWriteFailures = 0;
+    writeBackoffUntil = 0;
 
     // Keep the controller's original initialization sequence, but do not make
     // layout creation depend on a model-query response.
@@ -166,17 +171,18 @@ function sendColors(overrideColor) {
 
     consecutiveWriteFailures++;
     if (consecutiveWriteFailures >= MAX_CONSECUTIVE_WRITE_FAILURES) {
-        recoverSerialConnection();
+        pauseAfterWriteFailure();
     }
 
     return false;
 }
 
-function recoverSerialConnection() {
-    device.log("SK0L27 stopped accepting color frames; reopening the serial port.");
-    serial.disconnect();
+function pauseAfterWriteFailure() {
+    // Do not call serial.disconnect() from Render. SignalRGB 2.5.86 can crash
+    // when its native serial object is closed from the device render thread.
+    device.log("SK0L27 stopped accepting color frames; pausing output before retrying.");
     consecutiveWriteFailures = 0;
-    lastReconnectAttempt = Date.now();
+    writeBackoffUntil = Date.now() + WRITE_FAILURE_BACKOFF_MS;
 }
 
 function hexToRgb(hex) {
