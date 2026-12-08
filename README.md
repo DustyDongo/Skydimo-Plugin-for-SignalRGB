@@ -43,4 +43,6 @@ The repository intentionally contains only one JavaScript device plugin. SignalR
 
 Test targets: SignalRGB 2.5.74, 2.5.80, and 2.5.86 on Windows with SK0L27.
 
+The optional automatic hardware recovery helper can be installed from an elevated PowerShell prompt with `tools/Install-Watchdog.ps1`. It runs only while that Windows user is logged in and listens only on `127.0.0.1:48275`.
+
 SignalRGB officially supports persistent custom plugins overriding built-in plugins, but future application versions may change the plugin API. If that happens, update this repository rather than copying helper JavaScript files into the addon.
