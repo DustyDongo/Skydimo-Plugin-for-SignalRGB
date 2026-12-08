@@ -18,10 +18,8 @@ SignalRGB device plugin for the four-zone, 27-inch Skydimo SK0L27 monitor light 
 
 ## Installation
 
-1. Close SignalRGB completely_
-2. Click **Add to SignalRGB** above and allow the addon installation_
-3. Start SignalRGB and wait until plugin scanning finishes.
-4. If the controller was already connected and appears first as generic `LED Strip`, reconnect its USB cable once. This is a SignalRGB 2.5.74 device-discovery ordering issue; no file patch is required.
+1. Click **Add to SignalRGB** above and allow the addon installation.
+2. Restart SignalRGB if prompted. The four zones appear first. Color output begins approximately 35 seconds after the plugin initializes, allowing SignalRGB's startup serial discovery to finish.
 
 The repository intentionally contains only one JavaScript device plugin. SignalRGB scans every `.js` file in an addon as a potential device plugin, so helper libraries and unrelated device plugins must not be stored here.
 
@@ -33,8 +31,7 @@ The repository intentionally contains only one JavaScript device plugin. SignalR
 - Limits output to 20 FPS so 96-LED frames use only about half of the 115200-baud link capacity.
 - Reconnect attempts are rate-limited so a missing or busy port cannot freeze SignalRGB.
 - Detects failed color writes and backs off before retrying without closing the native serial handle from SignalRGB's render thread.
-- Verifies the controller firmware every minute with its native `Moni-A` query instead of trusting Windows' misleading `Device OK` state.
-- Includes an optional elevated Windows watchdog. The plugin signals it over localhost UDP after two missed firmware heartbeats; it power-cycles the wedged CH340 and restarts SignalRGB.
+- Gives SignalRGB's generic serial discovery time to finish before the plugin opens the port or sends frames.
 - Correct 96-LED Adalight packet and shutdown-color handling.
 - Correct LED naming for all four segments.
 - Removed SK0902 and WLED text JavaScript files that were being scanned as device plugins and could crash plugin discovery.
@@ -43,6 +40,6 @@ The repository intentionally contains only one JavaScript device plugin. SignalR
 
 Test targets: SignalRGB 2.5.74, 2.5.80, and 2.5.86 on Windows with SK0L27.
 
-The optional automatic hardware recovery helper can be installed from an elevated PowerShell prompt with `tools/Install-Watchdog.ps1`. It runs only while that Windows user is logged in and listens only on `127.0.0.1:48275`.
+The plugin has no background helper. If Windows itself refuses to open the COM port, the SignalRGB serial API cannot reset the Windows device.
 
 SignalRGB officially supports persistent custom plugins overriding built-in plugins, but future application versions may change the plugin API. If that happens, update this repository rather than copying helper JavaScript files into the addon.
