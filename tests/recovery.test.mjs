@@ -12,6 +12,7 @@ let connected = true;
 let writeResult = false;
 let writes = 0;
 let disconnects = 0;
+let reads = 0;
 
 const context = {
     Date: { now: () => now },
@@ -23,6 +24,7 @@ const context = {
         connect: () => { connected = true; return true; },
         disconnect: () => { disconnects++; connected = false; },
         write: () => { writes++; return writeResult; },
+        read: () => { reads++; return Array.from(Buffer.from("SK0L27,test")); },
         getPortName: () => "COM5",
     },
     device: {
@@ -30,8 +32,10 @@ const context = {
         SetLedLimit() {}, SetIsSubdeviceController() {}, createSubdevice() {},
         setSubdeviceName() {}, setSubdeviceSize() {}, setSubdeviceLeds() {},
         setSubdeviceImageUrl() {}, log() {},
+        pause() {},
         subdeviceColor: () => [1, 2, 3],
     },
+    console: { log() {}, warn() {}, error() {} },
 };
 
 vm.createContext(context);
@@ -54,5 +58,10 @@ writeResult = true;
 context.plugin.Render();
 assert.equal(writes, 4, "output resumes after the backoff without a USB reconnect");
 assert.equal(disconnects, 0, "successful recovery still leaves the handle open");
+
+now += 45_000;
+context.plugin.Render();
+assert.equal(reads, 1, "the firmware heartbeat reads the Moni-A response");
+assert.equal(disconnects, 0, "the heartbeat never closes the serial handle");
 
 console.log("Recovery test passed.");

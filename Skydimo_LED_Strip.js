@@ -40,11 +40,18 @@ const FRAME_RATE = 20;
 const RECONNECT_INTERVAL_MS = 2000;
 const WRITE_FAILURE_BACKOFF_MS = 2000;
 const MAX_CONSECUTIVE_WRITE_FAILURES = 3;
+const HEALTH_CHECK_INITIAL_DELAY_MS = 45000;
+const HEALTH_CHECK_INTERVAL_MS = 60000;
+const HEALTH_CHECK_RESPONSE_WAIT_MS = 500;
+const MAX_CONSECUTIVE_HEALTH_FAILURES = 2;
 
 let layoutCreated = false;
 let lastReconnectAttempt = 0;
 let consecutiveWriteFailures = 0;
 let writeBackoffUntil = 0;
+let nextHealthCheckAt = 0;
+let consecutiveHealthFailures = 0;
+let watchdogResetRequested = false;
 
 export function Initialize() {
     setupLayout();
@@ -63,6 +70,11 @@ export function Render() {
     }
 
     if (now < writeBackoffUntil) return;
+
+    if (now >= nextHealthCheckAt) {
+        checkControllerHealth(now);
+        if (watchdogResetRequested) return;
+    }
 
     sendColors();
 }
@@ -107,7 +119,10 @@ function setupLayout() {
 }
 
 function connect() {
-    if (serial.isConnected()) return true;
+    if (serial.isConnected()) {
+        if (nextHealthCheckAt === 0) prepareConnectedState();
+        return true;
+    }
 
     const connected = serial.connect(SERIAL_OPTIONS);
 
@@ -116,14 +131,18 @@ function connect() {
         return false;
     }
 
-    consecutiveWriteFailures = 0;
-    writeBackoffUntil = 0;
+    prepareConnectedState();
 
-    // Keep the controller's original initialization sequence, but do not make
-    // layout creation depend on a model-query response.
-    serial.write(MODEL_QUERY);
     device.log(`SK0L27 connected on ${getPortName()}.`);
     return true;
+}
+
+function prepareConnectedState() {
+    consecutiveWriteFailures = 0;
+    writeBackoffUntil = 0;
+    consecutiveHealthFailures = 0;
+    watchdogResetRequested = false;
+    nextHealthCheckAt = Date.now() + HEALTH_CHECK_INITIAL_DELAY_MS;
 }
 
 function getPortName() {
@@ -183,6 +202,48 @@ function pauseAfterWriteFailure() {
     device.log("SK0L27 stopped accepting color frames; pausing output before retrying.");
     consecutiveWriteFailures = 0;
     writeBackoffUntil = Date.now() + WRITE_FAILURE_BACKOFF_MS;
+}
+
+function checkControllerHealth(now) {
+    nextHealthCheckAt = now + HEALTH_CHECK_INTERVAL_MS;
+
+    try {
+        const queryWritten = serial.write(MODEL_QUERY);
+        if (!queryWritten) {
+            recordHealthCheckFailure("model query write failed");
+            return false;
+        }
+
+        // The controller answers Moni-A while receiving the normal Adalight
+        // stream. Waiting here keeps its response separate from the next frame.
+        device.pause(HEALTH_CHECK_RESPONSE_WAIT_MS);
+        const response = serial.read(64, HEALTH_CHECK_RESPONSE_WAIT_MS);
+        const responseText = response && response.length
+            ? String.fromCharCode(...response)
+            : "";
+
+        if (!responseText.includes("SK0L27,")) {
+            recordHealthCheckFailure("no valid Moni-A response");
+            return false;
+        }
+
+        consecutiveHealthFailures = 0;
+        console.log("SKYDIMO_HEARTBEAT_OK");
+        return true;
+    } catch (error) {
+        recordHealthCheckFailure(`health check exception: ${error}`);
+        return false;
+    }
+}
+
+function recordHealthCheckFailure(reason) {
+    consecutiveHealthFailures++;
+    console.warn(`SKYDIMO_HEARTBEAT_FAILED ${consecutiveHealthFailures}/${MAX_CONSECUTIVE_HEALTH_FAILURES}: ${reason}`);
+
+    if (consecutiveHealthFailures < MAX_CONSECUTIVE_HEALTH_FAILURES || watchdogResetRequested) return;
+
+    watchdogResetRequested = true;
+    console.error("SKYDIMO_WATCHDOG_RESET_REQUIRED: controller stopped answering Moni-A");
 }
 
 function hexToRgb(hex) {
