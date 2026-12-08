@@ -34,7 +34,7 @@ The repository intentionally contains only one JavaScript device plugin. SignalR
 - Reconnect attempts are rate-limited so a missing or busy port cannot freeze SignalRGB.
 - Detects failed color writes and backs off before retrying without closing the native serial handle from SignalRGB's render thread.
 - Verifies the controller firmware every minute with its native `Moni-A` query instead of trusting Windows' misleading `Device OK` state.
-- Includes an optional elevated Windows watchdog that power-cycles a wedged CH340 and restarts SignalRGB after two missed firmware heartbeats.
+- Includes an optional elevated Windows watchdog. The plugin signals it over localhost UDP after two missed firmware heartbeats; it power-cycles the wedged CH340 and restarts SignalRGB.
 - Correct 96-LED Adalight packet and shutdown-color handling.
 - Correct LED naming for all four segments.
 - Removed SK0902 and WLED text JavaScript files that were being scanned as device plugins and could crash plugin discovery.

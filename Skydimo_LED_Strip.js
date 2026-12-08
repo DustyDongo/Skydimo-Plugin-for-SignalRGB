@@ -1,4 +1,5 @@
 import serial from "@SignalRGB/serial";
+import udp from "@SignalRGB/udp";
 
 export function Name() { return "Skydimo SK0L27"; }
 export function VendorId() { return 0x1A86; }
@@ -44,6 +45,8 @@ const HEALTH_CHECK_INITIAL_DELAY_MS = 45000;
 const HEALTH_CHECK_INTERVAL_MS = 60000;
 const HEALTH_CHECK_RESPONSE_WAIT_MS = 500;
 const MAX_CONSECUTIVE_HEALTH_FAILURES = 2;
+const WATCHDOG_HOST = "127.0.0.1";
+const WATCHDOG_PORT = 48275;
 
 let layoutCreated = false;
 let lastReconnectAttempt = 0;
@@ -52,8 +55,10 @@ let writeBackoffUntil = 0;
 let nextHealthCheckAt = 0;
 let consecutiveHealthFailures = 0;
 let watchdogResetRequested = false;
+let watchdogSocket;
 
 export function Initialize() {
+    watchdogSocket = udp.createSocket();
     setupLayout();
     connect();
 }
@@ -80,10 +85,12 @@ export function Render() {
 }
 
 export function Shutdown(SystemSuspending) {
-    if (!serial.isConnected()) return;
+    if (serial.isConnected()) {
+        sendColors(SystemSuspending ? "#000000" : shutdownColor);
+        serial.disconnect();
+    }
 
-    sendColors(SystemSuspending ? "#000000" : shutdownColor);
-    serial.disconnect();
+    if (watchdogSocket) watchdogSocket.close();
 }
 
 function setupLayout() {
@@ -228,6 +235,7 @@ function checkControllerHealth(now) {
         }
 
         consecutiveHealthFailures = 0;
+        sendWatchdogMessage("SKYDIMO_OK");
         console.log("SKYDIMO_HEARTBEAT_OK");
         return true;
     } catch (error) {
@@ -243,7 +251,19 @@ function recordHealthCheckFailure(reason) {
     if (consecutiveHealthFailures < MAX_CONSECUTIVE_HEALTH_FAILURES || watchdogResetRequested) return;
 
     watchdogResetRequested = true;
+    sendWatchdogMessage("SKYDIMO_RESET");
     console.error("SKYDIMO_WATCHDOG_RESET_REQUIRED: controller stopped answering Moni-A");
+}
+
+function sendWatchdogMessage(message) {
+    if (!watchdogSocket) return;
+
+    try {
+        const packet = Array.from(message).map(character => character.charCodeAt(0));
+        watchdogSocket.write(packet, WATCHDOG_HOST, WATCHDOG_PORT);
+    } catch (error) {
+        console.warn(`SKYDIMO_WATCHDOG_UDP_FAILED: ${error}`);
+    }
 }
 
 function hexToRgb(hex) {

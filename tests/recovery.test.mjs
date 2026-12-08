@@ -4,6 +4,7 @@ import vm from "node:vm";
 
 const source = fs.readFileSync(new URL("../Skydimo_LED_Strip.js", import.meta.url), "utf8")
     .replace('import serial from "@SignalRGB/serial";', "")
+    .replace('import udp from "@SignalRGB/udp";', "")
     .replaceAll("export function ", "function ")
     .concat("\n;globalThis.plugin = { Initialize, Render, Shutdown };\n");
 
@@ -13,6 +14,7 @@ let writeResult = false;
 let writes = 0;
 let disconnects = 0;
 let reads = 0;
+const watchdogMessages = [];
 
 const context = {
     Date: { now: () => now },
@@ -26,6 +28,12 @@ const context = {
         write: () => { writes++; return writeResult; },
         read: () => { reads++; return Array.from(Buffer.from("SK0L27,test")); },
         getPortName: () => "COM5",
+    },
+    udp: {
+        createSocket: () => ({
+            write: packet => watchdogMessages.push(String.fromCharCode(...packet)),
+            close() {},
+        }),
     },
     device: {
         setName() {}, setImageFromUrl() {}, setSize() {}, setFrameRateTarget() {},
@@ -63,5 +71,6 @@ now += 45_000;
 context.plugin.Render();
 assert.equal(reads, 1, "the firmware heartbeat reads the Moni-A response");
 assert.equal(disconnects, 0, "the heartbeat never closes the serial handle");
+assert.deepEqual(watchdogMessages, ["SKYDIMO_OK"], "a healthy heartbeat reaches the local watchdog");
 
 console.log("Recovery test passed.");

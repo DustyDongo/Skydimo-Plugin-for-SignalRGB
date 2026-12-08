@@ -1,10 +1,9 @@
 $ErrorActionPreference = 'Stop'
 
-$marker = 'SKYDIMO_WATCHDOG_RESET_REQUIRED'
 $stateRoot = Join-Path $env:LOCALAPPDATA 'SkydimoWatchdog'
-$stateFile = Join-Path $stateRoot 'last-marker.txt'
-$signalLogRoot = Join-Path $env:LOCALAPPDATA 'WhirlwindFX\SignalRgb\Logs'
 $watchdogLog = Join-Path $stateRoot 'watchdog.log'
+$heartbeatFile = Join-Path $stateRoot 'last-heartbeat.txt'
+$listenPort = 48275
 
 New-Item -ItemType Directory -Force -Path $stateRoot | Out-Null
 
@@ -12,57 +11,67 @@ function Write-WatchdogLog([string]$Message) {
     Add-Content -LiteralPath $watchdogLog -Value "$(Get-Date -Format o) $Message"
 }
 
-$latestLog = Get-ChildItem -LiteralPath $signalLogRoot -File -ErrorAction SilentlyContinue |
-    Sort-Object LastWriteTime -Descending |
-    Select-Object -First 1
+function Restart-Skydimo {
+    Write-WatchdogLog 'Firmware heartbeat failed; recovery started.'
 
-if (-not $latestLog) { exit 0 }
+    $signalProcess = Get-Process -Name SignalRgb -ErrorAction SilentlyContinue | Select-Object -First 1
+    $signalExe = if ($signalProcess) { $signalProcess.Path } else { $null }
 
-$markerLine = Select-String -LiteralPath $latestLog.FullName -Pattern $marker -SimpleMatch |
-    Select-Object -Last 1
+    if (-not $signalExe -or -not (Test-Path -LiteralPath $signalExe)) {
+        $signalExe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'VortxEngine\app-*\Signal-x64\SignalRgb.exe') -File |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1 -ExpandProperty FullName
+    }
 
-if (-not $markerLine) { exit 0 }
+    Get-Process -Name SignalRgb -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 2
 
-$markerId = "$($latestLog.Name):$($markerLine.LineNumber):$($markerLine.Line)"
-$lastMarkerId = if (Test-Path -LiteralPath $stateFile) {
-    Get-Content -Raw -LiteralPath $stateFile
-} else {
-    ''
+    $device = Get-PnpDevice -PresentOnly | Where-Object {
+        $_.InstanceId -like 'USB\VID_1A86&PID_7523*'
+    } | Select-Object -First 1
+
+    if ($device) {
+        $pnpOutput = & pnputil.exe /restart-device $device.InstanceId 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Write-WatchdogLog "PnP restart failed: $($pnpOutput -join ' ')"
+        } else {
+            Write-WatchdogLog "PnP restart succeeded: $($device.InstanceId)"
+        }
+        Start-Sleep -Seconds 4
+    } else {
+        Write-WatchdogLog 'CH340 device not found.'
+    }
+
+    if ($signalExe -and (Test-Path -LiteralPath $signalExe)) {
+        Start-Process -FilePath $signalExe -WindowStyle Hidden
+        Write-WatchdogLog "SignalRGB restarted from $signalExe."
+    } else {
+        Write-WatchdogLog 'SignalRGB executable was not found.'
+    }
 }
 
-if ($markerId -eq $lastMarkerId) { exit 0 }
+$localEndpoint = [Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $listenPort)
+$udpClient = [Net.Sockets.UdpClient]::new($localEndpoint)
+Write-WatchdogLog "Listening on 127.0.0.1:$listenPort."
 
-Set-Content -LiteralPath $stateFile -Value $markerId -NoNewline
-Write-WatchdogLog "Recovery requested by $($latestLog.Name), line $($markerLine.LineNumber)."
+try {
+    while ($true) {
+        $remoteEndpoint = [Net.IPEndPoint]::new([Net.IPAddress]::Any, 0)
+        $packet = $udpClient.Receive([ref]$remoteEndpoint)
+        $message = [Text.Encoding]::ASCII.GetString($packet)
 
-$signalProcess = Get-Process -Name SignalRgb -ErrorAction SilentlyContinue | Select-Object -First 1
-$signalExe = if ($signalProcess) { $signalProcess.Path } else { $null }
+        if ($message -eq 'SKYDIMO_OK') {
+            Set-Content -LiteralPath $heartbeatFile -Value (Get-Date -Format o) -NoNewline
+            continue
+        }
 
-if (-not $signalExe -or -not (Test-Path -LiteralPath $signalExe)) {
-    $signalExe = Get-ChildItem -Path (Join-Path $env:LOCALAPPDATA 'VortxEngine\app-*\Signal-x64\SignalRgb.exe') -File |
-        Sort-Object LastWriteTime -Descending |
-        Select-Object -First 1 -ExpandProperty FullName
-}
-
-Get-Process -Name SignalRgb -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
-
-$device = Get-PnpDevice -PresentOnly | Where-Object {
-    $_.InstanceId -like 'USB\VID_1A86&PID_7523*'
-} | Select-Object -First 1
-
-if (-not $device) {
-    Write-WatchdogLog 'CH340 device not found; SignalRGB will be restarted without a device reset.'
-} else {
-    $pnpOutput = & pnputil.exe /restart-device $device.InstanceId 2>&1
-    Write-WatchdogLog "PnP restart: $($pnpOutput -join ' ')"
-    Start-Sleep -Seconds 4
-}
-
-if ($signalExe -and (Test-Path -LiteralPath $signalExe)) {
-    Start-Process -FilePath $signalExe -WindowStyle Hidden
-    Write-WatchdogLog "SignalRGB restarted from $signalExe."
-} else {
-    Write-WatchdogLog 'SignalRGB executable was not found.'
-    exit 1
+        if ($message -eq 'SKYDIMO_RESET') {
+            Restart-Skydimo
+        }
+    }
+} catch {
+    Write-WatchdogLog "Fatal watchdog error: $($_.Exception.Message)"
+    throw
+} finally {
+    $udpClient.Dispose()
 }
